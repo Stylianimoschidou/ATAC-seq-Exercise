@@ -1,0 +1,126 @@
+ATAC-seq exercise
+
+#Question 1: Move to folder ATAC-seq, and create folders to store bigBed data files and peaks analyses files. Make sure the files are organized in a consistent way as done for ChIP-seq.
+
+For this question, I moved into the ATAC‑seq folder and created directories/subdirectories to store the bigBed peak files, the converted BED files, and the downstream analysis results, following similar structure that we used in the ChIP‑seq exercise.
+
+# Create the folders
+cd ATAC-seq
+mkdir -p bigBed.files
+mkdir -p analyses
+mkdir -p data/bed.files
+mkdir -p annotation
+
+#Question 2: Retrieve from a newly generated metadata file ATAC-seq peaks (bigBed narrow, pseudoreplicated peaks, assembly GRCh38) for stomach and sigmoid_colon for the same donor used in the previous sections. Hint: have a look at what we did here. Make sure your md5sum values coincide with the ones provided by ENCODE.
+
+For question 2, I followed the same steps as in the practical but selected the ATAC‑seq datasets for the same donor and tissues. I copied the metadata download link from ENCODE and used it in the terminal to get the metadata file. From there, I extracted the IDs for the pseudoreplicated narrowPeak bigBed files and downloaded them. I checked the md5sum values to make sure the files matched the ENCODE records. After that, I created a file with the two IDs and converted the bigBed files into BED format so I could use them with bedtools later. I also downloaded the GENCODE v24 annotation and generated the two files needed for the analysis: the gene‑body BED file and the promoter/TSS BED file (which I copied from my local machine into Docker).
+
+
+# Then I downloaded the metadata
+../bin/download.metadata.sh "https://www.encodeproject.org/metadata/?replicates.library.biosample.donor.uuid=d370683e-81e7-473f-8475-7716d027849b&status=released&status=submitted&status=in+progress&assay_title=ATAC-seq&biosample_ontology.term_name=sigmoid+colon&biosample_ontology.term_name=stomach&type=Experiment"
+
+# Check metadata header
+head -1 metadata.tsv
+head -1 metadata.tsv | awk 'BEGIN{FS=OFS="\t"}{for (i=1;i<=NF;i++){print $i, i}}'
+
+# Extract the IDs and download the bigBed peak files
+grep -F "ATAC-seq" metadata.tsv \
+| grep -F "pseudoreplicated_peaks" \
+| grep -F "bigBed_narrowPeak" \
+| grep -F "GRCh38" \
+| grep -E "sigmoid_colon|stomach" \
+| awk 'BEGIN{FS=OFS="\t"}{print $1}' \
+| while read filename; do
+    wget -P bigBed.files "https://www.encodeproject.org/files/$filename/@@download/$filename.bigBed";
+  done
+
+# md5sum 
+md5sum bigBed.files/ENCFF287UHP.bigBed
+md5sum bigBed.files/ENCFF762IFP.bigBed
+
+# Compare with metadata
+grep -F "ENCFF287UHP" metadata.tsv
+grep -F "ENCFF762IFP" metadata.tsv
+
+# Create the file with the IDs
+echo -e "ENCFF287UHP\tsigmoid\nENCFF762IFP\tstomach" > analyses/bigBed.peaks.ids.txt
+
+#Convert bigBed to BED
+mkdir -p data/bed.files
+
+cut -f1 analyses/bigBed.peaks.ids.txt | \
+while read filename; do
+  bigBedToBed bigBed.files/"$filename".bigBed data/bed.files/"$filename".bed
+done
+
+#Annotation
+
+wget -P annotation "https://www.encodeproject.org/files/gencode.v24.primary_assembly.annotation/@@download/gencode.v24.primary_assembly.annotation.gtf.gz"
+gunzip annotation/gencode.v24.primary_assembly.annotation.gtf.gz
+
+#Gene body file
+awk '$3=="gene"' annotation/gencode.v24.primary_assembly.annotation.gtf \
+| grep -F "protein_coding" \
+| cut -d ";" -f1 \
+| awk 'BEGIN{OFS="\t"}{print $1, $4, $5, $10, 0, $7, $10}' \
+| sed 's/\"//g' \
+| awk 'BEGIN{FS=OFS="\t"}$1!="chrM"{$2=($2-1); print $0}' \
+> annotation/gencode.v24.protein.coding.gene.body.bed
+
+#Copy the TSS file from local into Docker:
+
+docker cp "C:\Users\styli\Downloads\gencode.v24.protein.coding.non.redundant.TSS.bed" 71a04e136305:/home/styliani/epigenomics_uvic/ATAC-seq/annotation/
+
+#Question 3: For each tissue, run an intersection analysis using BEDTools: report 1) the number of peaks that intersect promoter regions, 2) the number of peaks that fall outside gene coordinates (whole gene body, not just the promoter regions). Hint: have a look at what we did here and here.
+
+Finally, I used the bedtools to quantify how ATAC-seq peaks relate to the genomic regions. I used the promoter/TSS file and I found how many peaks overlap promoter regions in each tissue. In the sigmoid colon I identified 47871 and in the stomach I found 44749. Then, using the gene body file, I counted how many peaks fell outside the gene coordinates. I found 37035 in sigmoid colon and 34537 in stomach.
+
+# Get genes with promoter peaks
+
+mkdir -p analyses/peaks.analysis
+
+cut -f1-2 analyses/bigBed.peaks.ids.txt | \
+while read filename tissue; do 
+  bedtools intersect -a annotation/gencode.v24.protein.coding.non.redundant.TSS.bed \
+                     -b data/bed.files/"$filename".bed -u | \
+  cut -f4 | \
+  sort -u > analyses/peaks.analysis/genes.with.peaks."$tissue".ATAC.txt
+done
+
+# 1) Number of peaks intersecting promoter regions (inside -u)
+
+#Sigmoid 
+bedtools intersect -u \
+  -a data/bed.files/ENCFF287UHP.bed \
+  -b annotation/gencode.v24.protein.coding.non.redundant.TSS.bed \
+  | wc -l
+#Total: 47871 
+
+
+#Stomach
+
+bedtools intersect -u \
+  -a data/bed.files/ENCFF762IFP.bed \
+  -b annotation/gencode.v24.protein.coding.non.redundant.TSS.bed \
+  | wc -l
+
+#Total: 44749
+
+#2) Number of peaks outside gene coordinates (To find peaks OUTSIDE genes, use -v )
+
+#Sigmoid
+bedtools intersect -v \
+  -a data/bed.files/ENCFF287UHP.bed \
+  -b annotation/gencode.v24.protein.coding.gene.body.bed \
+  | wc -l
+
+#Total: 37035
+
+#Stomach
+
+bedtools intersect -v \
+  -a data/bed.files/ENCFF762IFP.bed \
+  -b annotation/gencode.v24.protein.coding.gene.body.bed \
+  | wc -l
+
+#Total: 34537
